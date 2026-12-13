@@ -12,16 +12,10 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Show Xcode Version
-        run: |
-          xcode-select -p
-          xcrun --sdk iphoneos --show-sdk-path
-          xcrun --sdk iphoneos --show-sdk-version
-
       - name: Compile dylib
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 -isysroot "$SDK" \
+          clang -arch arm64 -arch arm64e -isysroot "$SDK" \
             -miphoneos-version-min=16.0 \
             -dynamiclib \
             -framework Foundation -framework UIKit \
@@ -32,6 +26,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SpoofOS-dylib
-          path: |
-            SpoofOS.dylib
-            SpoofOS.m
+          path: SpoofOS.dylib
