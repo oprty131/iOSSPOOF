@@ -1,0 +1,17 @@
+name: Build SpoofOS Dylib
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile dylib
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 \
+            -dynamiclib -framework Foundation -framework UIKit \
+            SpoofOS.m -o SpoofOS.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpoofOS-dylib
+          path: SpoofOS.dylib
