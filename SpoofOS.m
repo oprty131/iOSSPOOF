@@ -3,15 +3,15 @@
 #import <objc/runtime.h>
 #import <sys/sysctl.h>
 #import <sys/utsname.h>
+#import "fishhook.h"
 
 // --- 1. Hook C-level sysctl (kern.osversion) ---
 static int (*orig_sysctl)(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 static int hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
     int ret = orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
-    // Check for kern.osversion
     if (namelen == 2 && name[0] == CTL_KERN && name[1] == KERN_OSVERSION && oldp != NULL) {
         char *version = (char *)oldp;
-        if (strstr(version, "18.")) { // If it's iOS 18.x, spoof it
+        if (strstr(version, "18.")) {
             snprintf(version, *oldlenp, "%s", "27.2.1");
         }
     }
@@ -22,14 +22,13 @@ static int hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, 
 static int (*orig_uname)(struct utsname *);
 static int hooked_uname(struct utsname *buf) {
     int ret = orig_uname(buf);
-    // Spoof the kernel release string (e.g., "Darwin Kernel Version 24.x.x")
     if (strstr(buf->release, "24.")) {
         snprintf(buf->release, sizeof(buf->release), "%s", "Darwin Kernel Version 27.2.1: Mon Dec 13 18:51:00 PST 2027; root:xnu-11215.1.12~1/RELEASE_ARM64_T8103");
     }
     return ret;
 }
 
-// --- 3. Objective-C API Spoofing (UIDevice, NSProcessInfo, NSBundle) ---
+// --- 3. Objective-C API Spoofing (UIDevice, NSProcessInfo) ---
 static NSString *fakeSystemVersion(id self, SEL _cmd) {
     return @"27.2.1";
 }
@@ -47,20 +46,6 @@ static BOOL fakeIsOperatingSystemAtLeastVersion(id self, SEL _cmd, NSOperatingSy
 
 static NSString *fakeOperatingSystemVersionString(id self, SEL _cmd) {
     return @"Version 27.2.1 (Build 24D71)";
-}
-
-// Hook NSBundle's infoDictionary to spoof the minimum OS version requirement
-static NSDictionary* (*orig_infoDictionary)(id, SEL);
-static NSDictionary* hooked_infoDictionary(id self, SEL _cmd) {
-    NSDictionary *dict = orig_infoDictionary(self, _cmd);
-    if (dict && [dict isKindOfClass:[NSDictionary class]]) {
-        NSMutableDictionary *mut = [dict mutableCopy];
-        if (mut[@"MinimumOSVersion"]) {
-            mut[@"MinimumOSVersion"] = @"16.0"; // Lower the requirement
-        }
-        return mut;
-    }
-    return dict;
 }
 
 // --- 4. Hook SystemVersion.plist reads ---
@@ -89,19 +74,13 @@ static void hooked_setValueForHTTPHeaderField(id self, SEL _cmd, NSString *value
 // --- Constructor: Apply all hooks ---
 __attribute__((constructor))
 static void initSpoof(void) {
-    // 1. Hook sysctl
-    orig_sysctl = (void *)dlsym(RTLD_DEFAULT, "sysctl");
-    if (orig_sysctl) {
-        // Use method_setImplementation for C functions is not possible; we use a different approach.
-        // For simplicity, we'll use MSHookFunction if available, but we can't assume substrate.
-        // Instead, we can use a simpler approach: just hook the Objective-C APIs.
-        // However, sysctl is a C function. To hook it without substrate, we need to use fishhook or similar.
-        // For now, we'll rely on the Objective-C hooks for this example.
-    }
+    // Use fishhook to hook C functions
+    struct rebinding sysctl_rebind = {"sysctl", hooked_sysctl, (void **)&orig_sysctl};
+    struct rebinding uname_rebind = {"uname", hooked_uname, (void **)&orig_uname};
+    struct rebinding rebindings[] = {sysctl_rebind, uname_rebind};
+    rebind_symbols(rebindings, 2);
 
-    // Hook uname is also a C function; same limitation.
-
-    // 2. Hook Objective-C APIs
+    // Hook Objective-C APIs
     Method sysVer = class_getInstanceMethod([UIDevice class], @selector(systemVersion));
     if (sysVer) method_setImplementation(sysVer, (IMP)fakeSystemVersion);
 
@@ -113,12 +92,6 @@ static void initSpoof(void) {
 
     Method osVerStr = class_getInstanceMethod([NSProcessInfo class], @selector(operatingSystemVersionString));
     if (osVerStr) method_setImplementation(osVerStr, (IMP)fakeOperatingSystemVersionString);
-
-    Method infoDict = class_getInstanceMethod([NSBundle class], @selector(infoDictionary));
-    if (infoDict) {
-        orig_infoDictionary = (void *)method_getImplementation(infoDict);
-        method_setImplementation(infoDict, (IMP)hooked_infoDictionary);
-    }
 
     Method dictFile = class_getClassMethod([NSDictionary class], @selector(dictionaryWithContentsOfFile:));
     if (dictFile) {
