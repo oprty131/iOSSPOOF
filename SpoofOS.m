@@ -1,86 +1,63 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
-#import <sys/sysctl.h>
-#import <dlfcn.h>
 
-static void (*MSHookFunctionPtr)(void *symbol, void *replace, void **result);
-
-// 1. Hook low-level C sysctlbyname calls (kern.osversion & kern.osrelease)
-static int (*orig_sysctlbyname)(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
-static int hooked_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name != NULL) {
-        if (strcmp(name, "kern.osversion") == 0) {
-            const char *fakeBuild = "24D71";
-            size_t len = strlen(fakeBuild) + 1;
-            if (oldlenp) *oldlenp = len;
-            if (oldp) memcpy(oldp, fakeBuild, len);
-            return 0;
-        }
-        if (strcmp(name, "kern.osrelease") == 0) {
-            const char *fakeKernel = "26.2.0";
-            size_t len = strlen(fakeKernel) + 1;
-            if (oldlenp) *oldlenp = len;
-            if (oldp) memcpy(oldp, fakeKernel, len);
-            return 0;
-        }
-    }
-    return orig_sysctlbyname(name, oldp, oldlenp, newp, newlen);
+// 1. Spoof Objective-C UIDevice & NSProcessInfo APIs
+static NSString *fakeSystemVersion(id self, SEL _cmd) {
+    return @"26.2"; // A more current version number
 }
 
-// 2. Hook SystemVersion.plist reads
-static NSDictionary *(*orig_dictWithContentsOfFile)(id, SEL, NSString *);
-static NSDictionary *hooked_dictWithContentsOfFile(id self, SEL _cmd, NSString *path) {
-    NSDictionary *dict = orig_dictWithContentsOfFile(self, _cmd, path);
-    if ([path isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"] && dict) {
+static NSOperatingSystemVersion fakeOperatingSystemVersion(id self, SEL _cmd) {
+    return (NSOperatingSystemVersion){26, 2, 0};
+}
+
+// --- THIS IS THE CRITICAL MISSING HOOK ---
+static BOOL fakeIsOperatingSystemAtLeastVersion(id self, SEL _cmd, NSOperatingSystemVersion version) {
+    // Always claim to be on or above the requested version
+    if (version.majorVersion > 26) return NO;
+    if (version.majorVersion == 26 && version.minorVersion > 2) return NO;
+    return YES; 
+}
+// -----------------------------------------
+
+static NSString *fakeOperatingSystemVersionString(id self, SEL _cmd) {
+    return @"Version 26.2 (Build 24D71)";
+}
+
+// 2. Hook SystemVersion.plist reads safely
+static id (*orig_dictWithContentsOfFile)(id, SEL, NSString *);
+static id hooked_dictWithContentsOfFile(id self, SEL _cmd, NSString *path) {
+    id dict = orig_dictWithContentsOfFile(self, _cmd, path);
+    if ([path isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"] && [dict isKindOfClass:[NSDictionary class]]) {
         NSMutableDictionary *mut = [dict mutableCopy];
-        mut[@"ProductVersion"] = @"27.2.1";
+        mut[@"ProductVersion"] = @"26.2";
         mut[@"ProductBuildVersion"] = @"24D71";
         return mut;
     }
     return dict;
 }
 
-// 3. Spoof Objective-C UIDevice & NSProcessInfo APIs
-static NSString *fakeSystemVersion(id self, SEL _cmd) {
-    return @"27.2.1";
-}
-
-static NSOperatingSystemVersion fakeOperatingSystemVersion(id self, SEL _cmd) {
-    return (NSOperatingSystemVersion){27, 2, 1};
-}
-
-static NSString *fakeOperatingSystemVersionString(id self, SEL _cmd) {
-    return @"Version 27.2.1 (Build 24D71)";
-}
-
-// 4. Rewrite outgoing HTTP User-Agent headers from 18.0 / 18_0 to 27.2.1
+// 3. Rewrite outgoing HTTP User-Agent headers
 static void (*orig_setValueForHTTPHeaderField)(id, SEL, NSString *, NSString *);
 static void hooked_setValueForHTTPHeaderField(id self, SEL _cmd, NSString *value, NSString *field) {
     if (value && field && ([field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame)) {
-        value = [value stringByReplacingOccurrencesOfString:@"18_0" withString:@"27_2_1"];
-        value = [value stringByReplacingOccurrencesOfString:@"18.0" withString:@"27.2.1"];
+        value = [value stringByReplacingOccurrencesOfString:@"18_0" withString:@"26_2"];
+        value = [value stringByReplacingOccurrencesOfString:@"18.0" withString:@"26.2"];
     }
     orig_setValueForHTTPHeaderField(self, _cmd, value, field);
 }
 
 __attribute__((constructor))
 static void initSpoof(void) {
-    void *sub = dlopen("@rpath/CydiaSubstrate.framework/CydiaSubstrate", RTLD_NOW);
-    if (!sub) sub = dlopen("/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", RTLD_NOW);
-    if (sub) {
-        MSHookFunctionPtr = dlsym(sub, "MSHookFunction");
-        if (MSHookFunctionPtr) {
-            void *sym = dlsym(RTLD_DEFAULT, "sysctlbyname");
-            if (sym) MSHookFunctionPtr(sym, (void *)hooked_sysctlbyname, (void **)&orig_sysctlbyname);
-        }
-    }
-
     Method sysVer = class_getInstanceMethod([UIDevice class], @selector(systemVersion));
     if (sysVer) method_setImplementation(sysVer, (IMP)fakeSystemVersion);
 
     Method osVer = class_getInstanceMethod([NSProcessInfo class], @selector(operatingSystemVersion));
     if (osVer) method_setImplementation(osVer, (IMP)fakeOperatingSystemVersion);
+
+    // Hook the critical method
+    Method isAtLeast = class_getInstanceMethod([NSProcessInfo class], @selector(isOperatingSystemAtLeastVersion:));
+    if (isAtLeast) method_setImplementation(isAtLeast, (IMP)fakeIsOperatingSystemAtLeastVersion);
 
     Method osVerStr = class_getInstanceMethod([NSProcessInfo class], @selector(operatingSystemVersionString));
     if (osVerStr) method_setImplementation(osVerStr, (IMP)fakeOperatingSystemVersionString);
