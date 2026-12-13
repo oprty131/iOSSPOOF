@@ -4,24 +4,26 @@
 
 // 1. Spoof Objective-C UIDevice & NSProcessInfo APIs
 static NSString *fakeSystemVersion(id self, SEL _cmd) {
-    return @"26.2"; // A more current version number
+    return @"27.2.1"; 
 }
 
 static NSOperatingSystemVersion fakeOperatingSystemVersion(id self, SEL _cmd) {
-    return (NSOperatingSystemVersion){26, 2, 0};
+    return (NSOperatingSystemVersion){27, 2, 1};
 }
 
-// --- THIS IS THE CRITICAL MISSING HOOK ---
+// Critical hook: Apps use this to check if the OS is new enough
 static BOOL fakeIsOperatingSystemAtLeastVersion(id self, SEL _cmd, NSOperatingSystemVersion version) {
-    // Always claim to be on or above the requested version
-    if (version.majorVersion > 26) return NO;
-    if (version.majorVersion == 26 && version.minorVersion > 2) return NO;
+    // If the app asks for something newer than 27.2.1, return NO.
+    if (version.majorVersion > 27) return NO;
+    if (version.majorVersion == 27 && version.minorVersion > 2) return NO;
+    if (version.majorVersion == 27 && version.minorVersion == 2 && version.patchVersion > 1) return NO;
+    
+    // Otherwise, we are on 27.2.1, so we meet the requirement.
     return YES; 
 }
-// -----------------------------------------
 
 static NSString *fakeOperatingSystemVersionString(id self, SEL _cmd) {
-    return @"Version 26.2 (Build 24D71)";
+    return @"Version 27.2.1 (Build 24D71)";
 }
 
 // 2. Hook SystemVersion.plist reads safely
@@ -30,7 +32,7 @@ static id hooked_dictWithContentsOfFile(id self, SEL _cmd, NSString *path) {
     id dict = orig_dictWithContentsOfFile(self, _cmd, path);
     if ([path isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"] && [dict isKindOfClass:[NSDictionary class]]) {
         NSMutableDictionary *mut = [dict mutableCopy];
-        mut[@"ProductVersion"] = @"26.2";
+        mut[@"ProductVersion"] = @"27.2.1";
         mut[@"ProductBuildVersion"] = @"24D71";
         return mut;
     }
@@ -41,8 +43,9 @@ static id hooked_dictWithContentsOfFile(id self, SEL _cmd, NSString *path) {
 static void (*orig_setValueForHTTPHeaderField)(id, SEL, NSString *, NSString *);
 static void hooked_setValueForHTTPHeaderField(id self, SEL _cmd, NSString *value, NSString *field) {
     if (value && field && ([field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame)) {
-        value = [value stringByReplacingOccurrencesOfString:@"18_0" withString:@"26_2"];
-        value = [value stringByReplacingOccurrencesOfString:@"18.0" withString:@"26.2"];
+        // Replace real iOS 18 strings with 27.2.1
+        value = [value stringByReplacingOccurrencesOfString:@"18_0" withString:@"27_2_1"];
+        value = [value stringByReplacingOccurrencesOfString:@"18.0" withString:@"27.2.1"];
     }
     orig_setValueForHTTPHeaderField(self, _cmd, value, field);
 }
