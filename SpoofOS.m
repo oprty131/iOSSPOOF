@@ -4,10 +4,9 @@
 #import <sys/sysctl.h>
 #import <dlfcn.h>
 
-// Pointer to CydiaSubstrate's MSHookFunction bundled in LiveContainer
 static void (*MSHookFunctionPtr)(void *symbol, void *replace, void **result);
 
-// 1. Hook sysctlbyname via MSHookFunction
+// 1. Hook low-level C sysctlbyname calls (kern.osversion & kern.osrelease)
 static int (*orig_sysctlbyname)(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 static int hooked_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
     if (name != NULL) {
@@ -42,18 +41,31 @@ static NSDictionary *hooked_dictWithContentsOfFile(id self, SEL _cmd, NSString *
     return dict;
 }
 
-// 3. Spoof UIDevice & NSProcessInfo
-static NSString *fakeSystemVersion(id self, SEL _cmd) { return @"27.2.1"; }
+// 3. Spoof Objective-C UIDevice & NSProcessInfo APIs
+static NSString *fakeSystemVersion(id self, SEL _cmd) {
+    return @"27.2.1";
+}
+
 static NSOperatingSystemVersion fakeOperatingSystemVersion(id self, SEL _cmd) {
     return (NSOperatingSystemVersion){27, 2, 1};
 }
+
 static NSString *fakeOperatingSystemVersionString(id self, SEL _cmd) {
     return @"Version 27.2.1 (Build 24D71)";
 }
 
+// 4. Rewrite outgoing HTTP User-Agent headers from 18.0 / 18_0 to 27.2.1
+static void (*orig_setValueForHTTPHeaderField)(id, SEL, NSString *, NSString *);
+static void hooked_setValueForHTTPHeaderField(id self, SEL _cmd, NSString *value, NSString *field) {
+    if (value && field && ([field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame)) {
+        value = [value stringByReplacingOccurrencesOfString:@"18_0" withString:@"27_2_1"];
+        value = [value stringByReplacingOccurrencesOfString:@"18.0" withString:@"27.2.1"];
+    }
+    orig_setValueForHTTPHeaderField(self, _cmd, value, field);
+}
+
 __attribute__((constructor))
 static void initSpoof(void) {
-    // Load MSHookFunction dynamically from LiveContainer's CydiaSubstrate
     void *sub = dlopen("@rpath/CydiaSubstrate.framework/CydiaSubstrate", RTLD_NOW);
     if (!sub) sub = dlopen("/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", RTLD_NOW);
     if (sub) {
@@ -77,5 +89,11 @@ static void initSpoof(void) {
     if (dictFile) {
         orig_dictWithContentsOfFile = (void *)method_getImplementation(dictFile);
         method_setImplementation(dictFile, (IMP)hooked_dictWithContentsOfFile);
+    }
+
+    Method setHeader = class_getInstanceMethod([NSMutableURLRequest class], @selector(setValue:forHTTPHeaderField:));
+    if (setHeader) {
+        orig_setValueForHTTPHeaderField = (void *)method_getImplementation(setHeader);
+        method_setImplementation(setHeader, (IMP)hooked_setValueForHTTPHeaderField);
     }
 }
