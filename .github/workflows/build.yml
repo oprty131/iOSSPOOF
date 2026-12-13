@@ -1,8 +1,9 @@
 name: Build SpoofOS Dylib
 on: [workflow_dispatch, push]
+
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Compile dylib
